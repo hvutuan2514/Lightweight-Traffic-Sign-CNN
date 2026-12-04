@@ -55,8 +55,13 @@ def build_scheduler(optimizer, cfg: TrainConfig):
     raise ValueError(f"Unknown scheduler: {cfg.scheduler}")
 
 
-def train_one_epoch(model, loader, criterion, optimizer, device, scaler=None, grad_clip=None):
-    """One pass over the training set. Returns (mean loss, accuracy)."""
+def train_one_epoch(model, loader, criterion, optimizer, device, scaler=None, grad_clip=None,
+                    augment=None):
+    """One pass over the training set. Returns (mean loss, accuracy).
+
+    `augment` (e.g. src.corruptions.CorruptionAugment) is applied to each batch on
+    the device before the forward pass; None trains on the clean images.
+    """
     model.train()
     use_amp = scaler is not None
     total_loss, correct, n = 0.0, 0, 0
@@ -64,6 +69,8 @@ def train_one_epoch(model, loader, criterion, optimizer, device, scaler=None, gr
     for x, y in loader:
         x = x.to(device, non_blocking=True)
         y = y.to(device, non_blocking=True)
+        if augment is not None:
+            x = augment(x)
         optimizer.zero_grad(set_to_none=True)
 
         with torch.autocast(device_type=device.type, enabled=use_amp):
@@ -91,12 +98,13 @@ def train_one_epoch(model, loader, criterion, optimizer, device, scaler=None, gr
 
 
 def fit(model, train_loader, val_loader, cfg: TrainConfig, run_name, model_name,
-        device=None, checkpoint_dir=CHECKPOINT_DIR, results_dir=RESULTS_DIR):
+        device=None, checkpoint_dir=CHECKPOINT_DIR, results_dir=RESULTS_DIR, augment=None):
     """Train with early stopping on validation macro-F1.
 
     The best weights are restored into `model` before returning, saved to
     <checkpoint_dir>/<run_name>.pt, and the history is written to
-    <results_dir>/<run_name>_history.json.
+    <results_dir>/<run_name>_history.json. `augment` is passed to
+    train_one_epoch (robustness-aware training); validation is always clean.
     """
     device = device or get_device()
     model.to(device)
@@ -120,7 +128,7 @@ def fit(model, train_loader, val_loader, cfg: TrainConfig, run_name, model_name,
         t0 = time.time()
         lr_now = optimizer.param_groups[0]["lr"]
         train_loss, train_acc = train_one_epoch(model, train_loader, criterion, optimizer,
-                                                device, scaler, cfg.grad_clip)
+                                                device, scaler, cfg.grad_clip, augment)
         val = evaluate(model, val_loader, device, cfg.num_classes)
         if scheduler is not None:
             scheduler.step()

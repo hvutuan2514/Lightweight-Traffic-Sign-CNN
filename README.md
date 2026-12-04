@@ -4,86 +4,64 @@ Traffic sign recognition with a lightweight CNN that adds a Spatial Transformer 
 
 Florida Polytechnic University: Hannah Vutuan and Alexandra Hyatali
 
+## Running the project (Jupyter notebooks on a Colab GPU)
+
+Everything runs from the notebooks in `notebooks/`, in this order:
+
+| Notebook | What it does |
+|---|---|
+| `00_setup_and_checks` | clones the repo on the runtime, downloads GTSRB, runs the smoke tests, previews the corruptions |
+| `01_train_models` | trains all deep models (standard and robustness-aware), the held-out-corruption run, and HOG + SVM |
+| `02_efficiency` | parameters, model size, FLOPs, GPU/CPU inference time |
+| `03_robustness_benchmark` | every model on identical corrupted test sets (6 corruptions × 5 severities); naturally hard test images; synthetic-vs-real discussion |
+| `04_ablation_and_error_analysis` | ablation tables (STN × attention × robust training), comparison with the baselines, error analysis, `results/report_tables.md` |
+| `05_live_demo` | Gradio web demo: upload a sign, optionally corrupt it, see the top-5 prediction and the STN output |
+
+**With the VS Code Colab extension:**
+1. Commit and push your changes. The Colab runtime gets the code from GitHub: the first cell of each notebook clones the repo into `/content/Lightweight-Traffic-Sign-CNN`, or runs `git pull` if it is already there. Restart the kernel after a pull that brings new code.
+2. Open a notebook in VS Code, choose **Select Kernel → Colab** and a GPU runtime, and run the cells.
+3. Connect all notebooks to the **same Colab server**, because they share the checkpoints and results on it.
+4. Outputs are written on the Colab VM and disappear when the runtime is recycled. The figures and tables are also displayed inside the notebooks. Set `USE_DRIVE = True` in the setup cell to save outputs to Google Drive instead (this may not work inside the VS Code extension).
+5. Long steps are resumable: finished training runs and benchmark settings are skipped when a cell is re-run.
+
+The notebooks also run on a local Jupyter kernel from inside the repository; training without a GPU is very slow.
+
 ## Models
 
-| Name (`--model`) | Model | Role |
+| Name | Model | Role |
 |---|---|---|
 | `basic_cnn` | Basic CNN | ablation: baseline |
 | `cnn_stn` | STN → Basic CNN | ablation: + STN |
 | `cnn_attention` | CNN with squeeze-and-excitation channel attention | ablation: + attention |
 | `cnn_stn_attention` | STN → CNN with channel attention | **proposed model** |
 | `resnet18` | ImageNet-pretrained ResNet-18, fine-tuned | reference baseline |
-| HOG + SVM | HOG features + linear SVM (`scripts/train_hog_svm.py`) | classical baseline |
+| `hog_svm` | HOG features + linear SVM | classical baseline |
 
 The ablation variants differ only in the component being tested. `cnn_stn` is `basic_cnn` with the STN in front, and `cnn_stn_attention` is `cnn_attention` with the same STN in front. All deep models take 48×48 RGB images in [0, 1]. ResNet-18 resizes and normalises its input internally.
 
-## Repository layout
+**Runs.** Each deep model is trained twice: with standard training, and with robustness-aware training (suffix `_aug`). `cnn_stn_attention_aug_holdout` is trained with augmentation that leaves out fog and rain, to test whether robustness carries over to corruptions the model never saw. Extra seeds (set `SEEDS` in `01`) get a `_seed<N>` suffix and are reported as mean ± std.
 
-```
-src/
-  config.py            shared paths + TrainConfig (same settings for every model)   Hannah
-  training.py          training loop, early stopping, checkpoints                   Hannah
-  evaluation.py        predictions + metrics on a data loader                       Hannah
-  metrics.py           accuracy, macro P/R/F1, per-class scores, confusion matrix   Hannah
-  visualization.py     training curves, STN before/after figures                    Hannah
-  data/__init__.py     GTSRB download, preprocessing, train/val/test splits         Alex
-  models/
-    __init__.py        build_model(name): model registry                            Hannah
-    basic_cnn.py       BasicCNN                                                     Alex
-    cnn_attention.py   ChannelAttention, CNNAttention                               Alex
-    stn.py             STN module, STNClassifier                                    Hannah
-    cnn_stn.py         CNN + STN                                                    Hannah
-    cnn_stn_attention.py  CNN + STN + attention                                     Hannah
-    resnet18.py        ResNet-18 fine-tuning baseline                               Hannah
-scripts/
-  train.py             train any deep model                                         Hannah
-  evaluate.py          evaluate a saved checkpoint on val / test                    Hannah
-  summarize_results.py comparison table of all runs                                 Hannah
-  smoke_test.py        quick checks (no dataset or training needed)                 Hannah
-  train_hog_svm.py     HOG + SVM baseline                                           Alex
-```
+## Synthetic corruptions (`src/corruptions.py`)
 
-Generated at run time (not committed): `data/`, `checkpoints/`. Also generated: `results/` (metrics JSON) and `figures/` (PNG).
+Six corruptions at severities 1–5, calibrated for 48×48 crops: **fog** (patchy grey haze), **rain** (slanted streaks on a darker scene), **motion blur** (random direction), **Gaussian noise**, **brightness** (each image randomly under- or over-exposed) and **occlusion** (random solid rectangle, 5–25% of the image). Notebook `00` shows them at every severity and lists the parameters.
+
+- **Benchmark:** each corrupted test set is generated once with a fixed seed, and every model (including HOG + SVM) is evaluated on exactly those images.
+- **Robustness-aware training:** a random 50% of every training batch gets one corruption at a random severity (on the GPU); validation stays clean.
+
+## Metrics
+
+- **Accuracy and macro-F1** (primary), macro precision/recall, per-class scores, and the confusion matrix.
+- **Robustness:** clean accuracy, mean corruption accuracy (mCA) over the 30 corrupted sets, relative robustness (mCA / clean), and mCE / relative mCE relative to the Basic CNN (Hendrycks & Dietterich, 2019).
+- **Efficiency:** parameters, weight-file size, FLOPs, GPU latency (batch 1), GPU throughput (batch 256), single-thread CPU latency (batch 1), and preprocessing time.
+- **Natural conditions:** accuracy on the darkest, brightest, lowest-contrast, blurriest and lowest-resolution 10% of the unmodified test images, compared with the synthetic results.
 
 ## Data splits
 
-- **Test:** the official GTSRB test set (12,630 images). Deep models are evaluated on it only with `--eval-test`.
+- **Test:** the official GTSRB test set (12,630 images).
 - **Train / validation:** torchvision's GTSRB training set (26,640 images), split about 80/20 **by track**: 21,360 train and 5,280 validation images.
   - GTSRB training images come in tracks of 30 consecutive frames of the same physical sign. A whole track goes to either train or validation, never both, so validation scores aren't inflated by near-duplicate frames.
-  - The split is stratified by class (all 43 classes appear in both sets) and fixed by the seed in `src/config.py`.
+  - The split is stratified by class (all 43 classes appear in both sets) and fixed by the seed in `src/config.py`. It stays the same when models are trained with other seeds.
   - HOG + SVM uses the same split.
-
-## Running (Google Colab GPU runtime)
-
-```python
-!git clone https://github.com/hvutuan2514/Lightweight-Traffic-Sign-CNN.git
-%cd Lightweight-Traffic-Sign-CNN
-!pip install -q -r requirements.txt
-
-!python -m scripts.smoke_test                 # ~1 minute sanity check
-
-!python -m scripts.train --model basic_cnn
-!python -m scripts.train --model cnn_stn
-!python -m scripts.train --model cnn_attention
-!python -m scripts.train --model cnn_stn_attention
-!python -m scripts.train --model resnet18     # head-only phase, then full fine-tuning
-!python -m scripts.train_hog_svm
-
-!python -m scripts.summarize_results          # validation comparison table
-```
-
-GTSRB downloads automatically into `data/` on first use. Useful options for `scripts/train.py` include `--epochs`, `--batch-size`, `--lr`, `--patience`, `--run-name`, and `--eval-test`. ResNet-18 also accepts `--head-epochs` and `--finetune-lr`. Run `python -m scripts.train --help` for the full list.
-
-## Outputs
-
-| File | Contents |
-|---|---|
-| `checkpoints/<run>.pt` | best weights by validation macro-F1, plus model name and config |
-| `results/<run>_history.json` | per-epoch train/val loss, accuracy, val macro-F1, learning rate |
-| `results/<run>_val_metrics.json` | accuracy, macro precision/recall/F1, per-class scores, confusion matrix |
-| `results/<run>_test_metrics.json` | same metrics on the test set (only with `--eval-test`) |
-| `figures/<run>_history.png` | training curves |
-| `figures/<run>_stn.png` | input images vs. STN output (STN models only) |
 
 ## Shared training configuration
 
@@ -96,3 +74,43 @@ These settings come from `TrainConfig` in `src/config.py`:
 - seed 42
 
 ResNet-18 trains only its new head for 3 epochs, then fine-tunes the whole network with lr 1e-4. All other settings are shared.
+
+## Repository layout
+
+```
+notebooks/                 the runnable pipeline (see the table above)
+src/
+  config.py                paths + TrainConfig (same settings for every model)
+  data/__init__.py         GTSRB download, preprocessing, train/val/test splits
+  models/                  BasicCNN, CNNAttention, STN, CNN+STN, CNN+STN+attention, ResNet-18
+  training.py              training loop, early stopping, checkpoints
+  evaluation.py            predictions + metrics (data loaders and image tensors)
+  metrics.py               accuracy, macro P/R/F1, per-class scores, confusion matrix
+  experiments.py           train_model(): one run end to end; loading trained runs
+  runs.py                  run names, labels and metadata
+  hog_svm.py               HOG + SVM baseline
+  corruptions.py           the six corruptions + robustness-aware augmentation
+  robustness.py            corruption benchmark and robustness metrics
+  natural_conditions.py    naturally hard test images; synthetic vs. natural comparison
+  efficiency.py            parameters, size, FLOPs, latency
+  reporting.py             report tables, seed averaging, ablation effects, error analysis
+  visualization.py         figures
+  classes.py               class names and class groups
+  smoke_tests.py           quick checks run by notebook 00
+```
+
+## Outputs
+
+Written on the Colab runtime (`checkpoints/` and `data/` are not committed):
+
+| File | Contents |
+|---|---|
+| `checkpoints/<run>.pt` | best weights by validation macro-F1, plus model name and config |
+| `checkpoints/hog_svm.joblib` | trained HOG + SVM pipeline |
+| `results/<run>_history.json` | per-epoch train/val loss, accuracy, val macro-F1, learning rate |
+| `results/<run>_{val,test}_metrics.json` | accuracy, macro precision/recall/F1, per-class scores, confusion matrix, run metadata |
+| `results/efficiency.json`, `efficiency_table.md` | size and speed of every architecture, plus the hardware used |
+| `results/robustness.json` | accuracy / macro-F1 / per-class recall of every run on every corrupted test set |
+| `results/robustness_table.md`, `robustness_by_severity.csv`, `natural_conditions.csv` | robustness tables |
+| `results/report_tables.md` | all tables from notebook 04 |
+| `figures/*.png` | training curves, STN examples, corruption previews, robustness and error-analysis figures |

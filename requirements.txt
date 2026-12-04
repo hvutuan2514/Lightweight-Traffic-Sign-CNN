@@ -1,8 +1,11 @@
 torch>=2.3
 torchvision>=0.18
 numpy
+scipy
+pandas
 scikit-learn
 scikit-image
 matplotlib
 joblib
 Pillow
+# gradio is installed by notebooks/05_live_demo.ipynb (only needed for the demo)
