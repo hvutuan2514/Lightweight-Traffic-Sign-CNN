@@ -16,7 +16,7 @@ also stores the run's metadata (model, augmentation, seed, ...).
 
 import json
 
-from src.config import RESULTS_DIR, SEED
+from src.config import PIPELINE_VERSION, RESULTS_DIR, SEED
 from src.corruptions import CORRUPTIONS
 
 MODEL_LABELS = {
@@ -87,10 +87,13 @@ def sort_key(meta):
 
 
 def load_run_metrics(split="val", results_dir=RESULTS_DIR):
-    """All results/<run>_<split>_metrics.json files, each with its metadata, in report order."""
+    """All results/<run>_<split>_metrics.json files of the current PIPELINE_VERSION,
+    each with its metadata, in report order. Results of older pipelines are ignored."""
     rows = []
     for path in results_dir.glob(f"*_{split}_metrics.json"):
         metrics = json.loads(path.read_text())
+        if metrics.get("pipeline_version", 1) != PIPELINE_VERSION:
+            continue
         rows.append({**metrics, **run_meta(metrics)})
     return sorted(rows, key=sort_key)
 

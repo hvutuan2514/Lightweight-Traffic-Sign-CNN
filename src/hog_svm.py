@@ -1,13 +1,18 @@
 """HOG + linear SVM baseline for GTSRB (classical computer-vision reference).
 
 Uses the same images (48x48), the same train/validation split, and the same
-metrics as the deep models, so its results are directly comparable. Feature
-extraction and SVM settings are unchanged from the original
-scripts/train_hog_svm.py; the helpers below let the trained SVM be evaluated
-on the same clean and corrupted image tensors as the deep models.
+metrics as the deep models, so its results are directly comparable. The helpers
+below let the trained SVM be evaluated on the same clean and corrupted image
+tensors as the deep models.
+
+Pipeline v2 settings: 6x6-pixel cells (1,764 features per image instead of 900
+with 8x8 cells; close to the 1,568-dimensional HOG set provided with GTSRB), and
+the primal LinearSVC solver (dual=False), which is much faster than the dual one
+when there are more training images than features.
 """
 
 import io
+import json
 import time
 
 import joblib
@@ -18,7 +23,8 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import LinearSVC
 
-from src.config import CHECKPOINT_DIR, IMG_SIZE, NUM_CLASSES, RESULTS_DIR, SEED, VAL_FRACTION
+from src.config import (CHECKPOINT_DIR, IMG_SIZE, NUM_CLASSES, PIPELINE_VERSION, RESULTS_DIR, SEED,
+                        TRAIN_SET, VAL_FRACTION)
 from src.data import load_gtsrb, split_train_val
 from src.metrics import compute_metrics, format_metrics, save_metrics
 
@@ -35,7 +41,7 @@ def extract_hog(image_tensor):
     features = hog(
         gray,
         orientations=9,
-        pixels_per_cell=(8, 8),
+        pixels_per_cell=(6, 6),
         cells_per_block=(2, 2),
         block_norm="L2-Hys",
         feature_vector=True
@@ -76,6 +82,7 @@ def build_hog_svm():
         StandardScaler(),
         LinearSVC(
             C=1.0,
+            dual=False,
             class_weight="balanced",
             random_state=SEED,
             max_iter=10000
@@ -117,12 +124,15 @@ def train_hog_svm(eval_test=True, force=False):
     """
     val_path = RESULTS_DIR / f"{HOG_RUN}_val_metrics.json"
     test_path = RESULTS_DIR / f"{HOG_RUN}_test_metrics.json"
-    if not force and HOG_PATH.exists() and val_path.exists() and (test_path.exists() or not eval_test):
+    current = val_path.exists() and json.loads(val_path.read_text()).get("pipeline_version", 1) == PIPELINE_VERSION
+    if val_path.exists() and not current:
+        print(f"[{HOG_RUN}] saved result is from an older pipeline version - retraining")
+    elif not force and HOG_PATH.exists() and val_path.exists() and (test_path.exists() or not eval_test):
         print(f"[{HOG_RUN}] already trained - skipping (force=True retrains)")
         return
 
     start = time.time()
-    train_dataset, test_dataset = load_gtsrb(img_size=IMG_SIZE)
+    train_dataset, test_dataset = load_gtsrb(img_size=IMG_SIZE, train_set=TRAIN_SET)
     train_idx, val_idx = split_train_val(train_dataset, val_fraction=VAL_FRACTION, seed=SEED)
 
     print("Extracting training HOG features...")
@@ -138,7 +148,7 @@ def train_hog_svm(eval_test=True, force=False):
 
     info = dict(run=HOG_RUN, model=HOG_RUN, variant=HOG_RUN, augment=False, tag=None, seed=SEED,
                 hog_features=int(X_train.shape[1]), parameters=hog_svm_parameters(model),
-                train_time_sec=train_time)
+                train_time_sec=train_time, pipeline_version=PIPELINE_VERSION)
 
     val_metrics = compute_metrics(y_val, model.predict(X_val), NUM_CLASSES)
     save_metrics(val_metrics, val_path, split="val", **info)

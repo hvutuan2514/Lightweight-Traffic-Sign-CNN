@@ -58,7 +58,7 @@ Six corruptions at severities 1–5, calibrated for 48×48 crops: **fog** (patch
 ## Data splits
 
 - **Test:** the official GTSRB test set (12,630 images).
-- **Train / validation:** torchvision's GTSRB training set (26,640 images), split about 80/20 **by track**: 21,360 train and 5,280 validation images.
+- **Train / validation:** the full official GTSRB training set (39,209 images, downloaded from the same server as torchvision's copy), split about 90/10 **by track**: 35,219 train and 3,990 validation images. (Pipeline v1 used torchvision's 26,640-image competition subset; set `TRAIN_SET = "subset"` in `src/config.py` to reproduce it.)
   - GTSRB training images come in tracks of 30 consecutive frames of the same physical sign. A whole track goes to either train or validation, never both, so validation scores aren't inflated by near-duplicate frames.
   - The split is stratified by class (all 43 classes appear in both sets) and fixed by the seed in `src/config.py`. It stays the same when models are trained with other seeds.
   - HOG + SVM uses the same split.
@@ -67,13 +67,17 @@ Six corruptions at severities 1–5, calibrated for 48×48 crops: **fog** (patch
 
 These settings come from `TrainConfig` in `src/config.py`:
 - AdamW optimizer (lr 1e-3, weight decay 1e-4) with a cosine schedule
-- batch size 128, up to 30 epochs
-- early stopping after 7 epochs without improvement in validation macro-F1
+- batch size 128, up to 50 epochs
+- early stopping after 15 epochs without improvement in validation macro-F1
+- label smoothing 0.1
+- geometric augmentation of every training image on the GPU (`src/augmentation.py`): rotation ±15°, scale ±10%, translation ±10%, shear ±5°, no flips
 - gradient clipping at 1.0
 - mixed precision on CUDA
 - seed 42
 
-ResNet-18 trains only its new head for 3 epochs, then fine-tunes the whole network with lr 1e-4. All other settings are shared.
+ResNet-18 upsamples its input to 128×128 internally, trains only its new head for 3 epochs, then fine-tunes the whole network with lr 1e-4. All other settings are shared.
+
+`PIPELINE_VERSION` in `src/config.py` is saved with every result. Results from an older version are retrained (`01`) and re-benchmarked (`03`) instead of being reused.
 
 ## Repository layout
 
@@ -90,6 +94,7 @@ src/
   runs.py                  run names, labels and metadata
   hog_svm.py               HOG + SVM baseline
   corruptions.py           the six corruptions + robustness-aware augmentation
+  augmentation.py          geometric (affine) training augmentation; combines it with the corruptions
   robustness.py            corruption benchmark and robustness metrics
   natural_conditions.py    naturally hard test images; synthetic vs. natural comparison
   efficiency.py            parameters, size, FLOPs, latency

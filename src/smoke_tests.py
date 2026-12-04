@@ -104,6 +104,23 @@ def check_augmentation():
     print("  robustness-aware augmentation: p=0 keeps the batch, p=1 corrupts it")
 
 
+def check_geometric_augmentation():
+    from src.augmentation import GeometricAugment, build_augment
+
+    x = torch.rand(64, 3, IMG_SIZE, IMG_SIZE)
+    identity = GeometricAugment(rotation=0, scale=0, translate=0, shear=0)(x)
+    assert (identity - x).abs().max() < 1e-4, "a zero-strength affine warp should return its input"
+    out = GeometricAugment()(x)
+    assert out.shape == x.shape and out.min() >= 0 and out.max() <= 1
+    assert ((out - x).abs().flatten(1).amax(1) > 0.01).float().mean() > 0.9, "most images should change"
+
+    cfg = TrainConfig()
+    assert build_augment(replace(cfg, geo_augment=False)) is None
+    both = build_augment(replace(cfg, augment=True))
+    assert len(both.steps) == 2 and both(x).shape == x.shape
+    print(f"  geometric augmentation: identity at zero strength, in range; robust runs add corruptions ({both})")
+
+
 def check_training_pipeline():
     """Two epochs on random data (once with corruption augmentation): fit,
     checkpoint, reload. The numbers are meaningless."""
@@ -130,14 +147,16 @@ def check_training_pipeline():
         assert np.array_equal(predict(model, val_loader, device)[0],
                               predict(reloaded, val_loader, device)[0])
 
-        aug_cfg = replace(cfg, augment=True, aug_corruptions=("fog", "occlusion"))
+        from src.augmentation import build_augment
+
+        aug_cfg = replace(cfg, augment=True, aug_prob=1.0, aug_corruptions=("fog", "occlusion"))
         aug_model = build_model("basic_cnn")
         fit(aug_model, train_loader, val_loader, aug_cfg, run_name="smoke_aug", model_name="basic_cnn",
-            device=device, checkpoint_dir=tmp, results_dir=tmp,
-            augment=CorruptionAugment(1.0, aug_cfg.aug_corruptions))
+            device=device, checkpoint_dir=tmp, results_dir=tmp, augment=build_augment(aug_cfg))
         _, _, aug_reloaded_cfg = load_checkpoint("smoke_aug", device, checkpoint_dir=tmp)
         assert aug_reloaded_cfg.augment and aug_reloaded_cfg.aug_corruptions == ("fog", "occlusion")
-    print("  pipeline: fit -> checkpoint -> reload gives identical predictions (also with augmentation)")
+    print("  pipeline: fit -> checkpoint -> reload gives identical predictions "
+          "(also with geometric + corruption augmentation)")
 
 
 def check_benchmark():
@@ -192,12 +211,17 @@ def check_hog_svm():
 
 
 def check_data_split():
-    if not (DATA_DIR / "gtsrb" / "GTSRB" / "Training").is_dir():
+    from src.config import TRAIN_SET
+    from src.data import FULL_TRAIN_SIZE, load_gtsrb, split_train_val
+
+    train_dir = "Final_Training" if TRAIN_SET == "full" else "Training"
+    if not (DATA_DIR / "gtsrb" / "GTSRB" / train_dir).is_dir():
         print("  data split: skipped (GTSRB not downloaded yet)")
         return
-    from src.data import load_gtsrb, split_train_val
 
     train_full, _ = load_gtsrb(download=False)
+    if TRAIN_SET == "full":
+        assert len(train_full) == FULL_TRAIN_SIZE, len(train_full)
     train_idx, val_idx = split_train_val(train_full)
 
     def groups(indices):
@@ -209,12 +233,13 @@ def check_data_split():
     assert not groups(train_idx) & groups(val_idx), "a track appears in both train and validation"
     assert {c for c, _ in groups(val_idx)} == set(range(NUM_CLASSES))
     assert split_train_val(train_full) == (train_idx, val_idx), "split must be reproducible"
-    print(f"  data split: train {len(train_idx)} / val {len(val_idx)}, "
+    print(f"  data split ({TRAIN_SET} training set): train {len(train_idx)} / val {len(val_idx)}, "
           f"no shared tracks, all classes in validation, reproducible")
 
 
 CHECKS = (check_models, check_stn, check_resnet_freezing, check_metrics, check_corruptions,
-          check_augmentation, check_training_pipeline, check_benchmark, check_efficiency,
+          check_augmentation, check_geometric_augmentation, check_training_pipeline,
+          check_benchmark, check_efficiency,
           check_hog_svm, check_data_split)
 
 

@@ -4,8 +4,11 @@ Design notes
 - Takes the same input as every other model (48x48 RGB in [0, 1]), so it can be
   evaluated on the same clean and corrupted test images. ImageNet mean/std
   normalisation happens inside the model.
-- Inputs are bilinearly upsampled to `resize_to` inside the model, because
-  ResNet downsamples by 32x and a 48x48 input would end as a 2x2 feature map.
+- Inputs are bilinearly upsampled to `resize_to` (128x128) inside the model,
+  because ResNet downsamples by 32x: a 48x48 input would end as a 2x2 feature map
+  (and 64x64, used in pipeline v1, also gives only 2x2). At 128x128 the last
+  feature map is 4x4, closer to what the ImageNet weights were trained for, so
+  the baseline is not handicapped. The upsampling counts towards its cost.
 - Fine-tuning has two phases (see scripts/train.py):
     1. freeze_backbone() - train only the new 43-class head;
     2. unfreeze_all()    - fine-tune everything with a smaller learning rate.
@@ -22,7 +25,7 @@ IMAGENET_STD = (0.229, 0.224, 0.225)
 
 class ResNet18Classifier(nn.Module):
 
-    def __init__(self, num_classes=43, pretrained=True, dropout=0.2, resize_to=64):
+    def __init__(self, num_classes=43, pretrained=True, dropout=0.2, resize_to=128):
         super().__init__()
 
         weights = ResNet18_Weights.IMAGENET1K_V1 if pretrained else None
