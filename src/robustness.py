@@ -28,7 +28,7 @@ import torch
 from PIL import Image
 from torch.utils.data import DataLoader
 
-from src.config import DATA_DIR, IMG_SIZE, PIPELINE_VERSION, RESULTS_DIR, SEED, get_device
+from src.config import DATA_DIR, IMG_SIZE, RESULTS_DIR, SEED, get_device
 from src.corruptions import CORRUPTIONS, SEVERITIES, corrupt_images
 from src.data import load_gtsrb
 from src.metrics import compute_metrics
@@ -67,9 +67,8 @@ def load_test_images(img_size=IMG_SIZE, cache=True, num_workers=2):
 
 
 def load_records(path=ROBUSTNESS_PATH):
-    """Saved benchmark records of the current PIPELINE_VERSION (older ones are dropped)."""
-    records = json.loads(path.read_text()) if path.exists() else []
-    return [r for r in records if r.get("pipeline_version", 1) == PIPELINE_VERSION]
+    """Saved benchmark records."""
+    return json.loads(path.read_text()) if path.exists() else []
 
 
 def _save_records(records, path):
@@ -119,7 +118,7 @@ def run_benchmark(predictors, data, corruptions=CORRUPTIONS, severities=SEVERITI
         for run in todo:
             m = compute_metrics(labels, predictors[run](x))
             records.append({"run": run, "corruption": name, "severity": severity, "seed": seed,
-                            "pipeline_version": PIPELINE_VERSION, "benchmarked_at": time.time(),
+                            "benchmarked_at": time.time(),
                             "accuracy": m["accuracy"], "macro_f1": m["macro_f1"],
                             "macro_precision": m["macro_precision"], "macro_recall": m["macro_recall"],
                             "per_class_recall": [round(v, 4) for v in m["per_class"]["recall"]]})

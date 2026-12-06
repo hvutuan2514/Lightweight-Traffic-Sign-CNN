@@ -30,16 +30,8 @@ VAL_FRACTION = 0.10     # fraction of the official training set (by track) held 
 
 # Which official training set to use (src/data):
 #   "full"   - the final GTSRB training set, 39,209 images (what the published results use)
-#   "subset" - torchvision's 26,640-image IJCNN-2011 online-competition subset (pipeline v1)
+#   "subset" - torchvision's 26,640-image IJCNN-2011 online-competition subset
 TRAIN_SET = "full"
-
-# Bumped whenever the data or training recipe changes. Saved with every result, so
-# results from an older pipeline are retrained / re-benchmarked instead of reused.
-#   v1: 26,640-image subset, 80/20 split, 30 epochs, no geometric augmentation
-#   v2: full 39,209-image set, 90/10 split, random affine augmentation, label
-#       smoothing 0.1, 50 epochs, ResNet-18 at 128x128, HOG_02 features (official
-#       GTSRB HOG configuration, src/hog_svm.py) with C chosen on validation
-PIPELINE_VERSION = 2
 
 
 @dataclass

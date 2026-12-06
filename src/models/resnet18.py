@@ -6,7 +6,7 @@ Design notes
   normalisation happens inside the model.
 - Inputs are bilinearly upsampled to `resize_to` (128x128) inside the model,
   because ResNet downsamples by 32x: a 48x48 input would end as a 2x2 feature map
-  (and 64x64, used in pipeline v1, also gives only 2x2). At 128x128 the last
+  (64x64 also gives only 2x2). At 128x128 the last
   feature map is 4x4, closer to what the ImageNet weights were trained for, so
   the baseline is not handicapped. The upsampling counts towards its cost.
 - Fine-tuning has two phases (see scripts/train.py):

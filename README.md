@@ -21,10 +21,9 @@ Everything runs from the notebooks in `notebooks/`, in this order:
 1. Commit and push your changes. The Colab runtime gets the code from GitHub: the first cell of each notebook clones the repo into `/content/Lightweight-Traffic-Sign-CNN`, or runs `git pull` if it is already there. Restart the kernel after a pull that brings new code.
 2. Open a notebook in VS Code, choose **Select Kernel → Colab** and a GPU runtime, and run the cells.
 3. Connect all notebooks to the **same Colab server**, because they share the checkpoints and results on it.
-4. Outputs are written on the Colab VM and disappear when the runtime is recycled. The figures and tables are also displayed inside the notebooks. Set `USE_DRIVE = True` in the setup cell to save outputs to Google Drive instead (this may not work inside the VS Code extension).
+4. Outputs are written on the Colab VM and disappear when the runtime is recycled. The figures and tables are also displayed inside the notebooks. Set `USE_DRIVE = True` in the setup cell to save outputs to Google Drive instead.
 5. Long steps are resumable: finished training runs and benchmark settings are skipped when a cell is re-run.
 
-The notebooks also run on a local Jupyter kernel from inside the repository.
 
 ## Models
 
@@ -58,7 +57,7 @@ Six corruptions at severities 1–5, calibrated for 48×48 crops: **fog** (patch
 ## Data splits
 
 - **Test:** the official GTSRB test set (12,630 images).
-- **Train / validation:** the full official GTSRB training set (39,209 images, downloaded from the same server as torchvision's copy), split about 90/10 **by track**: 35,219 train and 3,990 validation images. (Pipeline v1 used torchvision's 26,640-image competition subset; set `TRAIN_SET = "subset"` in `src/config.py` to reproduce it.)
+- **Train / validation:** the full official GTSRB training set (39,209 images, downloaded from the same server as torchvision's copy), split about 90/10 **by track**: 35,219 train and 3,990 validation images.
   - GTSRB training images come in tracks of 30 consecutive frames of the same physical sign. A whole track goes to either train or validation, never both, so validation scores aren't inflated by near-duplicate frames.
   - The split is stratified by class (all 43 classes appear in both sets) and fixed by the seed in `src/config.py`. It stays the same when models are trained with other seeds.
   - HOG + SVM uses the same split.
@@ -77,7 +76,7 @@ These settings come from `TrainConfig` in `src/config.py`:
 
 ResNet-18 upsamples its input to 128×128 internally, trains only its new head for 3 epochs, then fine-tunes the whole network with lr 1e-4. All other settings are shared.
 
-`PIPELINE_VERSION` in `src/config.py` is saved with every result. Results from an older version are retrained (`01`) and re-benchmarked (`03`) instead of being reused.
+Finished runs are reused when a cell is re-run. After changing a setting, set `FORCE = True` in `01` to retrain; `03` then re-benchmarks every retrained run automatically.
 
 ## Repository layout
 
@@ -117,5 +116,4 @@ Written on the Colab runtime (`checkpoints/` and `data/` are not committed):
 | `results/efficiency.json`, `efficiency_table.md` | size and speed of every architecture, plus the hardware used |
 | `results/robustness.json` | accuracy / macro-F1 / per-class recall of every run on every corrupted test set |
 | `results/robustness_table.md`, `robustness_by_severity.csv`, `natural_conditions.csv` | robustness tables |
-| `results/report_tables.md` | all tables from notebook 04 |
 | `figures/*.png` | training curves, STN examples, corruption previews, robustness and error-analysis figures |

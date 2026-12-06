@@ -30,8 +30,8 @@ weights are found by
 fit_linear_svm_torch, which minimises the same objective as liblinear's primal
 solver for all 43 classes at once with L-BFGS on the GPU. liblinear solves the 43
 problems one after another on a single CPU core, which on Colab took over 80
-minutes at v2's data size and got the runtime disconnected; the GPU solver takes
-seconds. The learned weights are written into a normal LinearSVC, so the saved
+minutes on the full training set and got the runtime disconnected; the GPU solver
+takes minutes. The learned weights are written into a normal LinearSVC, so the saved
 pipeline, prediction and everything downstream are plain sklearn.
 
 HOG features are cached under OUTPUT_DIR/cache, so a disconnect does not cost the
@@ -52,8 +52,8 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.svm import LinearSVC
 from sklearn.utils.class_weight import compute_class_weight
 
-from src.config import (CHECKPOINT_DIR, IMG_SIZE, NUM_CLASSES, OUTPUT_DIR, PIPELINE_VERSION, RESULTS_DIR,
-                        SEED, TRAIN_SET, VAL_FRACTION, get_device)
+from src.config import (CHECKPOINT_DIR, IMG_SIZE, NUM_CLASSES, OUTPUT_DIR, RESULTS_DIR, SEED, TRAIN_SET,
+                        VAL_FRACTION, get_device)
 from src.data import load_gtsrb, split_train_val
 from src.metrics import compute_metrics, format_metrics, save_metrics
 
@@ -149,7 +149,7 @@ def cached_features(name, dataset, indices=None):
     actually ran, so the reported training time is the same with or without the cache.
     """
     indices = np.arange(len(dataset)) if indices is None else np.asarray(indices)
-    path = FEATURE_CACHE_DIR / f"hog_{name}_v{PIPELINE_VERSION}_{HOG_DESCRIPTOR}.npz"
+    path = FEATURE_CACHE_DIR / f"hog_{name}_{HOG_DESCRIPTOR}.npz"
     if path.exists():
         cache = np.load(path)
         if np.array_equal(cache["indices"], indices):
@@ -302,15 +302,13 @@ def train_hog_svm(eval_test=True, force=False):
     checkpoints/hog_svm.joblib plus results/hog_svm_<split>_metrics.json.
 
     C is chosen from SVM_C_GRID by validation macro-F1. Skips training if a finished
-    model with the current pipeline version and descriptor is saved, unless force=True.
+    model with the same HOG descriptor is saved, unless force=True.
     """
     val_path = RESULTS_DIR / f"{HOG_RUN}_val_metrics.json"
     test_path = RESULTS_DIR / f"{HOG_RUN}_test_metrics.json"
     saved = json.loads(val_path.read_text()) if val_path.exists() else {}
-    current = (saved.get("pipeline_version", 1) == PIPELINE_VERSION
-               and saved.get("hog_descriptor") == HOG_DESCRIPTOR)
-    if val_path.exists() and not current:
-        print(f"[{HOG_RUN}] saved result uses an older pipeline or HOG descriptor - retraining")
+    if val_path.exists() and saved.get("hog_descriptor") != HOG_DESCRIPTOR:
+        print(f"[{HOG_RUN}] saved result uses a different HOG descriptor - retraining")
     elif not force and HOG_PATH.exists() and val_path.exists() and (test_path.exists() or not eval_test):
         print(f"[{HOG_RUN}] already trained - skipping (force=True retrains)")
         return
@@ -318,8 +316,8 @@ def train_hog_svm(eval_test=True, force=False):
     train_dataset, test_dataset = load_gtsrb(img_size=IMG_SIZE, train_set=TRAIN_SET)
     train_idx, val_idx = split_train_val(train_dataset, val_fraction=VAL_FRACTION, seed=SEED)
 
-    # Training time = train + validation feature extraction + SVM fit, as in v1 (the
-    # extraction time is stored in the cache, so it counts even when loaded from there).
+    # Training time = train + validation feature extraction + SVM fit (the extraction
+    # time is stored in the cache, so it counts even when loaded from there).
     print("Extracting training HOG features...")
     X_train, y_train, train_extract_sec = cached_features("train", train_dataset, train_idx)
 
@@ -346,8 +344,7 @@ def train_hog_svm(eval_test=True, force=False):
     info = dict(run=HOG_RUN, model=HOG_RUN, variant=HOG_RUN, augment=False, tag=None, seed=SEED,
                 hog_descriptor=HOG_DESCRIPTOR, hog_features=int(X_train.shape[1]),
                 svm_C=best_C, c_search=c_search, parameters=hog_svm_parameters(model),
-                train_time_sec=train_time, svm_fit_sec=fit_sec, solver=f"lbfgs_torch_{device.type}",
-                pipeline_version=PIPELINE_VERSION)
+                train_time_sec=train_time, svm_fit_sec=fit_sec, solver=f"lbfgs_torch_{device.type}")
 
     save_metrics(val_metrics, val_path, split="val", **info)
     print("\nValidation Results:")

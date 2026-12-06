@@ -18,8 +18,7 @@ import json
 from dataclasses import replace
 
 from src.augmentation import build_augment
-from src.config import (CHECKPOINT_DIR, FIGURES_DIR, PIPELINE_VERSION, RESULTS_DIR, SEED, TrainConfig,
-                        get_device)
+from src.config import CHECKPOINT_DIR, FIGURES_DIR, RESULTS_DIR, SEED, TrainConfig, get_device
 from src.data import get_dataloaders
 from src.evaluation import TorchPredictor, evaluate
 from src.hog_svm import HOG_PATH, HOG_RUN, HogSvmPredictor, load_hog_svm
@@ -30,14 +29,7 @@ from src.training import fit, load_checkpoint, set_seed
 from src.visualization import plot_history, save_stn_examples
 
 INFO_KEYS = ("run", "model", "variant", "augment", "aug_corruptions", "tag", "seed", "parameters",
-             "best_epoch", "epochs_run", "train_time_sec", "pipeline_version", "cfg")
-
-
-def is_current(metrics_path):
-    """True if a saved result exists and comes from the current PIPELINE_VERSION."""
-    if not metrics_path.exists():
-        return False
-    return json.loads(metrics_path.read_text()).get("pipeline_version", 1) == PIPELINE_VERSION
+             "best_epoch", "epochs_run", "train_time_sec", "cfg")
 
 
 def _show(*figures):
@@ -77,17 +69,12 @@ def train_model(model_name, augment=False, seed=SEED, tag=None, aug_corruptions=
     head_epochs, finetune_lr   ResNet-18 only: head-only phase, then full fine-tuning
     cfg_overrides    any TrainConfig field, e.g. epochs=20
 
-    Runs finished with an older PIPELINE_VERSION (src/config.py) are retrained.
     Returns the run's metadata plus its validation (and test) headline metrics.
     """
     run = make_run_name(model_name, augment, tag, seed)
     val_path = RESULTS_DIR / f"{run}_val_metrics.json"
     test_path = RESULTS_DIR / f"{run}_test_metrics.json"
     device = get_device()
-
-    if val_path.exists() and not is_current(val_path):
-        print(f"[{run}] saved result is from an older pipeline version - retraining", flush=True)
-        force = True
 
     if not force and val_path.exists():
         if test_path.exists() or not eval_test:
@@ -135,8 +122,7 @@ def train_model(model_name, augment=False, seed=SEED, tag=None, aug_corruptions=
                 aug_corruptions=list(cfg.aug_corruptions) if cfg.aug_corruptions else None)
     info = dict(meta, variant=make_run_name(model_name, augment, tag), parameters=n_params,
                 best_epoch=history["best_epoch"], epochs_run=history["epochs_run"],
-                train_time_sec=history["total_train_time"], pipeline_version=PIPELINE_VERSION,
-                cfg=cfg.to_dict())
+                train_time_sec=history["total_train_time"], cfg=cfg.to_dict())
 
     val_metrics = evaluate(model, val_loader, device, cfg.num_classes)
     save_metrics(val_metrics, val_path, split="val", **info)
