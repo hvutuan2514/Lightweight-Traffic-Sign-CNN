@@ -24,7 +24,7 @@ Everything runs from the notebooks in `notebooks/`, in this order:
 4. Outputs are written on the Colab VM and disappear when the runtime is recycled. The figures and tables are also displayed inside the notebooks. Set `USE_DRIVE = True` in the setup cell to save outputs to Google Drive instead (this may not work inside the VS Code extension).
 5. Long steps are resumable: finished training runs and benchmark settings are skipped when a cell is re-run.
 
-The notebooks also run on a local Jupyter kernel from inside the repository; training without a GPU is very slow.
+The notebooks also run on a local Jupyter kernel from inside the repository.
 
 ## Models
 

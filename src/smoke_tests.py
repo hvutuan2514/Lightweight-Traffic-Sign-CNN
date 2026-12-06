@@ -201,13 +201,29 @@ def check_efficiency():
 
 
 def check_hog_svm():
-    from src.hog_svm import extract_hog, hog_features
+    from src.hog_svm import build_hog_svm, extract_hog, fit_hog_svm, hog_features
 
     images = torch.randint(0, 256, (3, 3, IMG_SIZE, IMG_SIZE), dtype=torch.uint8)
     features = hog_features(images)
     assert features.shape[0] == 3
     assert np.allclose(features[0], extract_hog(images[0].float() / 255))
     print(f"  HOG features on image tensors: {features.shape[1]} per image")
+
+    # The L-BFGS solver must give the same model as sklearn's LinearSVC (liblinear).
+    # Overlapping, imbalanced synthetic classes, so the hinge loss and class weights matter.
+    rng = np.random.default_rng(0)
+    counts = [300, 150, 80, 40]
+    centers = rng.normal(0, 1.0, (len(counts), 20))
+    X = np.concatenate([c + rng.normal(size=(n, 20)) for c, n in zip(centers, counts)]).astype(np.float32)
+    y = np.repeat(np.arange(len(counts)), counts)
+    ours = fit_hog_svm(X, y, device=torch.device("cpu"), verbose=False)
+    reference = build_hog_svm().fit(X, y)
+    agreement = (ours.predict(X) == reference.predict(X)).mean()
+    coef_diff = (np.abs(ours[-1].coef_ - reference[-1].coef_).max()
+                 / np.abs(reference[-1].coef_).max())
+    assert agreement >= 0.99 and coef_diff < 0.01, (agreement, coef_diff)
+    print(f"  HOG + SVM solver: L-BFGS matches sklearn LinearSVC "
+          f"({agreement:.1%} same predictions, max weight difference {coef_diff:.1e})")
 
 
 def check_data_split():
