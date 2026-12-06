@@ -85,14 +85,26 @@ def run_benchmark(predictors, data, corruptions=CORRUPTIONS, severities=SEVERITI
 
     predictors  run -> callable(uint8 images) -> predicted labels
     data        output of load_test_images()
-    rerun       runs whose saved results are discarded and recomputed (e.g. after retraining)
+    rerun       runs whose saved results are discarded and recomputed
 
     Results are saved to `path` after every setting; settings already saved are
-    skipped, so an interrupted benchmark resumes where it stopped.
+    skipped, so an interrupted benchmark resumes where it stopped. A run that was
+    retrained after it was benchmarked (its results/<run>_val_metrics.json is newer
+    than its records) is benchmarked again automatically.
     """
     device = device or get_device()
     images, labels = data["images"], data["labels"].numpy()
-    records = [r for r in load_records(path) if r["run"] not in set(rerun)]
+    records = load_records(path)
+    file_time = path.stat().st_mtime if path.exists() else 0.0
+    stale = set(rerun)
+    for r in records:
+        trained = RESULTS_DIR / f"{r['run']}_val_metrics.json"
+        if r["run"] in predictors and trained.exists() \
+                and trained.stat().st_mtime > r.get("benchmarked_at", file_time):
+            stale.add(r["run"])
+    if stale:
+        print(f"Benchmarking again (retrained or requested): {', '.join(sorted(stale))}")
+    records = [r for r in records if r["run"] not in stale]
     done = {(r["run"], r["corruption"], r["severity"], r["seed"]) for r in records}
     settings = [("clean", 0)] + [(c, s) for c in corruptions for s in severities]
     start = time.time()
@@ -107,7 +119,7 @@ def run_benchmark(predictors, data, corruptions=CORRUPTIONS, severities=SEVERITI
         for run in todo:
             m = compute_metrics(labels, predictors[run](x))
             records.append({"run": run, "corruption": name, "severity": severity, "seed": seed,
-                            "pipeline_version": PIPELINE_VERSION,
+                            "pipeline_version": PIPELINE_VERSION, "benchmarked_at": time.time(),
                             "accuracy": m["accuracy"], "macro_f1": m["macro_f1"],
                             "macro_precision": m["macro_precision"], "macro_recall": m["macro_recall"],
                             "per_class_recall": [round(v, 4) for v in m["per_class"]["recall"]]})

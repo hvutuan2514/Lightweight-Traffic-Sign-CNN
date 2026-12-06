@@ -35,7 +35,7 @@ The notebooks also run on a local Jupyter kernel from inside the repository.
 | `cnn_attention` | CNN with squeeze-and-excitation channel attention | ablation: + attention |
 | `cnn_stn_attention` | STN → CNN with channel attention | **proposed model** |
 | `resnet18` | ImageNet-pretrained ResNet-18, fine-tuned | reference baseline |
-| `hog_svm` | HOG features + linear SVM | classical baseline |
+| `hog_svm` | HOG features + linear SVM | classical baseline; re-implements HOG_02, the official GTSRB HOG features (1,568 per image), with C chosen on validation |
 
 The ablation variants differ only in the component being tested. `cnn_stn` is `basic_cnn` with the STN in front, and `cnn_stn_attention` is `cnn_attention` with the same STN in front. All deep models take 48×48 RGB images in [0, 1]. ResNet-18 resizes and normalises its input internally.
 

@@ -5,11 +5,28 @@ metrics as the deep models, so its results are directly comparable. The helpers
 below let the trained SVM be evaluated on the same clean and corrupted image
 tensors as the deep models.
 
-Pipeline v2 settings: 6x6-pixel cells (1,764 features per image instead of 900
-with 8x8 cells; close to the 1,568-dimensional HOG set provided with GTSRB).
+Descriptor: a re-implementation of HOG_02, the official pre-calculated GTSRB HOG
+features (Readme-HOG.txt in GTSRB_Final_Training_HOG.zip). LDA on HOG_02 is the
+published GTSRB HOG baseline, 95.68% (Stallkamp et al., 2012; benchmark results
+table). HOG_02 settings, all reproduced here:
+    image scaled to 40x40 (bilinear)          -> our 48x48 input, scaled to 40x40
+    cells 5x5 px, blocks 2x2 cells, stride 5  -> 7x7 blocks x 4 cells x 8 bins = 1,568
+    8 orientations over 0-360 deg (semiCirc = false, i.e. signed gradients)
+    RGB_Sqrt_Grad: square-root gamma, gradients per colour channel, the channel
+                   with the strongest gradient at each pixel is used
+    NormL2Hys block normalisation
+Differences from Dalal & Triggs' original code: votes go to the two nearest
+orientation bins but are not spread spatially over neighbouring cells, and there
+is no Gaussian weighting inside a block. scikit-image's hog() can't be used
+because it only supports unsigned (0-180 deg) orientations. This implementation
+works on whole batches in torch, so it is also much faster.
+Every model still gets exactly the same 48x48 images; the 40x40 rescale is part
+of this descriptor, as it was for the official features.
 
-Training: the model is sklearn's LinearSVC (L2 penalty, squared hinge loss, C=1,
-balanced class weights, one-vs-rest), but its weights are found by
+Training: the model is sklearn's LinearSVC (L2 penalty, squared hinge loss,
+balanced class weights, one-vs-rest). C is chosen on the validation set from
+SVM_C_GRID by macro-F1, the same selection metric as the deep models. The
+weights are found by
 fit_linear_svm_torch, which minimises the same objective as liblinear's primal
 solver for all 43 classes at once with L-BFGS on the GPU. liblinear solves the 43
 problems one after another on a single CPU core, which on Colab took over 80
@@ -23,13 +40,13 @@ feature extraction again.
 
 import io
 import json
+import math
 import time
 
 import joblib
 import numpy as np
 import torch
-from skimage.color import rgb2gray
-from skimage.feature import hog
+import torch.nn.functional as F
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import LinearSVC
@@ -44,43 +61,85 @@ HOG_RUN = "hog_svm"
 HOG_PATH = CHECKPOINT_DIR / f"{HOG_RUN}.joblib"
 FEATURE_CACHE_DIR = OUTPUT_DIR / "cache"
 
+# HOG_02 parameters (see the module docstring). HOG_DESCRIPTOR is saved with the
+# results, so a model trained with another descriptor is retrained, not reused.
+HOG_DESCRIPTOR = "gtsrb_hog02"
+HOG_SIZE = 40         # images are scaled to 40x40
+HOG_CELL = 5          # pixels per cell side
+HOG_BLOCK = 2         # cells per block side; blocks move by one cell
+HOG_BINS = 8          # orientation bins over the full circle (signed gradients)
+HOG_CLIP = 0.2        # L2-Hys clipping threshold
+HOG_FEATURES = (HOG_SIZE // HOG_CELL - HOG_BLOCK + 1) ** 2 * HOG_BLOCK ** 2 * HOG_BINS   # 1,568
+
+SVM_C_GRID = (0.01, 0.1, 1.0)   # chosen on the validation set
+
+
+def _l2_normalise(v, eps=1e-3):
+    return v / torch.sqrt(v.square().sum(-1, keepdim=True) + eps ** 2)
+
+
+@torch.no_grad()
+def hog_batch(x):
+    """HOG_02 features of a float batch (N, 3, H, W) in [0, 1] -> float32 array (N, 1568).
+
+    Always computed on the CPU in float32, so training, the benchmark and the demo
+    get bit-identical features on any machine.
+    """
+    x = x.detach().to("cpu", torch.float32)
+    if x.shape[-2:] != (HOG_SIZE, HOG_SIZE):
+        x = F.interpolate(x, size=(HOG_SIZE, HOG_SIZE), mode="bilinear", align_corners=False,
+                          antialias=True)
+    x = x.clamp(0, 1).sqrt()                                     # square-root gamma compression
+
+    # Centred [-1, 0, 1] gradients of every colour channel; keep the strongest channel.
+    padded = F.pad(x, (1, 1, 1, 1), mode="replicate")
+    gx = padded[..., 1:-1, 2:] - padded[..., 1:-1, :-2]
+    gy = padded[..., 2:, 1:-1] - padded[..., :-2, 1:-1]
+    magnitude = torch.sqrt(gx.square() + gy.square())
+    strongest = magnitude.argmax(1, keepdim=True)
+    magnitude = magnitude.gather(1, strongest)                   # (N, 1, H, W)
+    angle = torch.atan2(gy.gather(1, strongest), gx.gather(1, strongest)) % (2 * math.pi)
+
+    # Each pixel votes for the two nearest of the 8 orientation bins (bin centres at
+    # 22.5, 67.5, ... deg), weighted by its gradient magnitude.
+    position = angle / (2 * math.pi / HOG_BINS) - 0.5
+    lower = torch.floor(position)
+    upper_share = position - lower
+    lower = lower.long() % HOG_BINS
+    votes = torch.zeros(x.shape[0], HOG_BINS, HOG_SIZE, HOG_SIZE)
+    votes.scatter_add_(1, lower, magnitude * (1 - upper_share))
+    votes.scatter_add_(1, (lower + 1) % HOG_BINS, magnitude * upper_share)
+
+    cells = F.avg_pool2d(votes, HOG_CELL) * HOG_CELL ** 2        # (N, 8, 8, 8) cell histograms
+    blocks = F.unfold(cells, kernel_size=HOG_BLOCK).transpose(1, 2)   # (N, 49 blocks, 32)
+    blocks = _l2_normalise(blocks).clamp_max(HOG_CLIP)           # L2-Hys
+    blocks = _l2_normalise(blocks)
+    return blocks.reshape(x.shape[0], -1).numpy()
+
 
 def extract_hog(image_tensor):
-    """Extract HOG features from an RGB image tensor (3, H, W) in [0, 1]."""
-
-    image = image_tensor.permute(1, 2, 0).numpy()
-    gray = rgb2gray(image)
-
-    features = hog(
-        gray,
-        orientations=9,
-        pixels_per_cell=(6, 6),
-        cells_per_block=(2, 2),
-        block_norm="L2-Hys",
-        feature_vector=True
-    )
-
-    return features
+    """HOG_02 features (1568,) of one RGB image tensor (3, H, W) in [0, 1]."""
+    return hog_batch(image_tensor[None])[0]
 
 
-def extract_dataset_features(dataset, indices=None, progress_every=5000):
+def extract_dataset_features(dataset, indices=None, batch_size=1024, progress_every=5000):
     """Extract HOG features (float32) and labels from a dataset."""
 
     if indices is None:
         indices = range(len(dataset))
 
-    features = []
-    labels = []
-
+    features, labels, batch = [], [], []
     for n, i in enumerate(indices, 1):
         image, label = dataset[i]
-
-        features.append(extract_hog(image))
+        batch.append(image)
         labels.append(int(label))
+        if len(batch) == batch_size or n == len(indices):
+            features.append(hog_batch(torch.stack(batch)))
+            batch = []
         if progress_every and n % progress_every == 0:
             print(f"  {n:,} / {len(indices):,} images")
 
-    return np.asarray(features, dtype=np.float32), np.asarray(labels)
+    return np.concatenate(features).astype(np.float32), np.asarray(labels)
 
 
 def cached_features(name, dataset, indices=None):
@@ -90,7 +149,7 @@ def cached_features(name, dataset, indices=None):
     actually ran, so the reported training time is the same with or without the cache.
     """
     indices = np.arange(len(dataset)) if indices is None else np.asarray(indices)
-    path = FEATURE_CACHE_DIR / f"hog_{name}_v{PIPELINE_VERSION}.npz"
+    path = FEATURE_CACHE_DIR / f"hog_{name}_v{PIPELINE_VERSION}_{HOG_DESCRIPTOR}.npz"
     if path.exists():
         cache = np.load(path)
         if np.array_equal(cache["indices"], indices):
@@ -108,22 +167,23 @@ def cached_features(name, dataset, indices=None):
     return X, y, seconds
 
 
-def hog_features(images):
+def hog_features(images, batch_size=2048):
     """HOG features for a uint8 image tensor (N, 3, H, W), e.g. a corrupted test set.
 
     img / 255 is exactly what the dataset's ToTensor produces, so the features
     match extract_dataset_features on the same images.
     """
-    return np.stack([extract_hog(img.float().div(255)) for img in images])
+    return np.concatenate([hog_batch(images[i:i + batch_size].float().div(255))
+                           for i in range(0, len(images), batch_size)])
 
 
-def build_hog_svm():
+def build_hog_svm(C=1.0):
     """The (unfitted) model. build_hog_svm().fit(X, y) trains it with liblinear on the
     CPU; train_hog_svm uses fit_hog_svm instead, which gives the same model much faster."""
     return make_pipeline(
         StandardScaler(),
         LinearSVC(
-            C=1.0,
+            C=C,
             dual=False,
             class_weight="balanced",
             random_state=SEED,
@@ -195,14 +255,14 @@ def fit_linear_svm_torch(X, y, C=1.0, class_weight="balanced", tol=1e-6, max_ite
     return W.detach().cpu().numpy(), b.detach().cpu().numpy(), classes, iterations
 
 
-def fit_hog_svm(X, y, device=None, verbose=True):
-    """Fit build_hog_svm() with the weights from fit_linear_svm_torch.
+def fit_hog_svm(X, y, C=1.0, device=None, verbose=True):
+    """Fit build_hog_svm(C) with the weights from fit_linear_svm_torch.
 
     Returns a fitted sklearn Pipeline (StandardScaler + LinearSVC), equivalent to
-    build_hog_svm().fit(X, y), so saving, predict and the efficiency/robustness
+    build_hog_svm(C).fit(X, y), so saving, predict and the efficiency/robustness
     code work unchanged.
     """
-    pipeline = build_hog_svm()
+    pipeline = build_hog_svm(C)
     scaler, svm = pipeline[0], pipeline[-1]
     X_scaled = scaler.fit_transform(X)
     svm.coef_, svm.intercept_, svm.classes_, svm.n_iter_ = fit_linear_svm_torch(
@@ -241,13 +301,16 @@ def train_hog_svm(eval_test=True, force=False):
     """Train on the training split, evaluate on validation (and test), and save
     checkpoints/hog_svm.joblib plus results/hog_svm_<split>_metrics.json.
 
-    Skips training if a finished model is already saved, unless force=True.
+    C is chosen from SVM_C_GRID by validation macro-F1. Skips training if a finished
+    model with the current pipeline version and descriptor is saved, unless force=True.
     """
     val_path = RESULTS_DIR / f"{HOG_RUN}_val_metrics.json"
     test_path = RESULTS_DIR / f"{HOG_RUN}_test_metrics.json"
-    current = val_path.exists() and json.loads(val_path.read_text()).get("pipeline_version", 1) == PIPELINE_VERSION
+    saved = json.loads(val_path.read_text()) if val_path.exists() else {}
+    current = (saved.get("pipeline_version", 1) == PIPELINE_VERSION
+               and saved.get("hog_descriptor") == HOG_DESCRIPTOR)
     if val_path.exists() and not current:
-        print(f"[{HOG_RUN}] saved result is from an older pipeline version - retraining")
+        print(f"[{HOG_RUN}] saved result uses an older pipeline or HOG descriptor - retraining")
     elif not force and HOG_PATH.exists() and val_path.exists() and (test_path.exists() or not eval_test):
         print(f"[{HOG_RUN}] already trained - skipping (force=True retrains)")
         return
@@ -264,20 +327,28 @@ def train_hog_svm(eval_test=True, force=False):
     X_val, y_val, val_extract_sec = cached_features("val", train_dataset, val_idx)
 
     device = get_device()
-    print(f"Training HOG + SVM model ({len(y_train):,} images x {X_train.shape[1]:,} features, "
-          f"L-BFGS on {device})...")
+    print(f"Training HOG + SVM ({len(y_train):,} images x {X_train.shape[1]:,} {HOG_DESCRIPTOR} features, "
+          f"L-BFGS on {device}); C from {list(SVM_C_GRID)} by validation macro-F1")
     start = time.time()
-    model = fit_hog_svm(X_train, y_train, device=device)
+    model, val_metrics, c_search = None, None, {}
+    for C in SVM_C_GRID:
+        print(f"C = {C}:")
+        candidate = fit_hog_svm(X_train, y_train, C=C, device=device)
+        metrics = compute_metrics(y_val, candidate.predict(X_val), NUM_CLASSES)
+        c_search[str(C)] = {"val_accuracy": metrics["accuracy"], "val_macro_f1": metrics["macro_f1"]}
+        print(f"  C = {C}: validation accuracy {metrics['accuracy']:.4f} | macro-F1 {metrics['macro_f1']:.4f}")
+        if val_metrics is None or metrics["macro_f1"] > val_metrics["macro_f1"]:
+            model, val_metrics, best_C = candidate, metrics, C
     fit_sec = time.time() - start
-    print(f"  SVM fit took {fit_sec:.0f} s")
+    print(f"  chose C = {best_C}; SVM fits took {fit_sec:.0f} s in total")
     train_time = train_extract_sec + val_extract_sec + fit_sec
 
     info = dict(run=HOG_RUN, model=HOG_RUN, variant=HOG_RUN, augment=False, tag=None, seed=SEED,
-                hog_features=int(X_train.shape[1]), parameters=hog_svm_parameters(model),
+                hog_descriptor=HOG_DESCRIPTOR, hog_features=int(X_train.shape[1]),
+                svm_C=best_C, c_search=c_search, parameters=hog_svm_parameters(model),
                 train_time_sec=train_time, svm_fit_sec=fit_sec, solver=f"lbfgs_torch_{device.type}",
                 pipeline_version=PIPELINE_VERSION)
 
-    val_metrics = compute_metrics(y_val, model.predict(X_val), NUM_CLASSES)
     save_metrics(val_metrics, val_path, split="val", **info)
     print("\nValidation Results:")
     print(format_metrics(val_metrics))

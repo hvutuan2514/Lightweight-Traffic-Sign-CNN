@@ -117,15 +117,20 @@ def profile_hog_svm(pipeline, images, n=200, batch=256):
 
     from src.hog_svm import extract_hog, hog_features, hog_svm_parameters, hog_svm_size_mb
 
-    with threadpool_limits(limits=1):
-        times = []
-        for img in images[:n]:
+    torch_threads = torch.get_num_threads()
+    torch.set_num_threads(1)          # the HOG features are computed with torch
+    try:
+        with threadpool_limits(limits=1):
+            times = []
+            for img in images[:n]:
+                start = time.perf_counter()
+                pipeline.predict(extract_hog(img.float().div(255))[None])
+                times.append(time.perf_counter() - start)
             start = time.perf_counter()
-            pipeline.predict(extract_hog(img.float().div(255))[None])
-            times.append(time.perf_counter() - start)
-        start = time.perf_counter()
-        pipeline.predict(hog_features(images[:batch]))
-        batch_time = time.perf_counter() - start
+            pipeline.predict(hog_features(images[:batch]))
+            batch_time = time.perf_counter() - start
+    finally:
+        torch.set_num_threads(torch_threads)
 
     return {"model": "hog_svm",
             "parameters": hog_svm_parameters(pipeline),

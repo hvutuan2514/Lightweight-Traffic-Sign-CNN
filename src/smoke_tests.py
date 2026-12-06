@@ -201,13 +201,19 @@ def check_efficiency():
 
 
 def check_hog_svm():
-    from src.hog_svm import build_hog_svm, extract_hog, fit_hog_svm, hog_features
+    from src.hog_svm import HOG_DESCRIPTOR, HOG_FEATURES, build_hog_svm, extract_hog, fit_hog_svm, hog_features
 
     images = torch.randint(0, 256, (3, 3, IMG_SIZE, IMG_SIZE), dtype=torch.uint8)
     features = hog_features(images)
-    assert features.shape[0] == 3
-    assert np.allclose(features[0], extract_hog(images[0].float() / 255))
-    print(f"  HOG features on image tensors: {features.shape[1]} per image")
+    assert features.shape == (3, HOG_FEATURES) == (3, 1568), features.shape
+    assert np.allclose(features[0], extract_hog(images[0].float() / 255), atol=1e-6)
+    assert np.isfinite(features).all() and features.min() >= 0
+    # Signed orientations (HOG_02): a dark-to-bright edge and a bright-to-dark edge land
+    # in opposite bins, while unsigned HOG would give identical features.
+    edge = torch.full((1, 3, IMG_SIZE, IMG_SIZE), 0.2)
+    edge[..., IMG_SIZE // 2:] = 0.8
+    assert not np.allclose(hog_features((edge * 255).byte()), hog_features(((1 - edge) * 255).byte()))
+    print(f"  HOG features ({HOG_DESCRIPTOR}): {features.shape[1]} per image, signed orientations")
 
     # The L-BFGS solver must give the same model as sklearn's LinearSVC (liblinear).
     # Overlapping, imbalanced synthetic classes, so the hinge loss and class weights matter.

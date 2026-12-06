@@ -37,7 +37,8 @@ TRAIN_SET = "full"
 # results from an older pipeline are retrained / re-benchmarked instead of reused.
 #   v1: 26,640-image subset, 80/20 split, 30 epochs, no geometric augmentation
 #   v2: full 39,209-image set, 90/10 split, random affine augmentation, label
-#       smoothing 0.1, 50 epochs, ResNet-18 at 128x128, HOG with 6x6-pixel cells
+#       smoothing 0.1, 50 epochs, ResNet-18 at 128x128, HOG_02 features (official
+#       GTSRB HOG configuration, src/hog_svm.py) with C chosen on validation
 PIPELINE_VERSION = 2
 
 
